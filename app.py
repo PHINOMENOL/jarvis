@@ -23,6 +23,9 @@ from rich.text import Text
 from config import LLMProvider, settings
 from core.logger import get_logger
 from core.assistant import Assistant
+from voice.speech_to_text import SpeechToText
+from voice.text_to_speech import TextToSpeech
+from voice.wake_word import WakeWordDetector
 
 console = Console()
 logger = get_logger(__name__)
@@ -156,6 +159,37 @@ def _print_status(assistant: Assistant) -> None:
 # CLI entry point
 # ──────────────────────────────────────────────────────────────
 
+
+
+async def _run_voice_loop(assistant) -> None:
+    stt      = SpeechToText(model_size="tiny")
+    tts      = TextToSpeech(rate=175)
+    detector = WakeWordDetector()
+    console.print(Panel(
+        "[bold cyan]Voice Mode Active[/bold cyan]\n"
+        "Say [bold yellow]'NOVA'[/bold yellow] to start speaking.",
+        border_style="cyan",
+    ))
+    async def on_wake(wake_result):
+        console.print(f"\n[cyan]Wake word:[/cyan] '{wake_result.wake_word}' — listening...")
+        await tts.speak("Yes?")
+        transcription = await stt.listen(max_seconds=15)
+        if not transcription.success or not transcription.text.strip():
+            await tts.speak("Sorry, I didn't catch that.")
+            return
+        user_input = transcription.text.strip()
+        console.print(f"\n[bold]{settings.user_name}:[/bold] {user_input}")
+        console.print(f"\n[cyan bold]{settings.assistant_name}:[/cyan bold] ", end="")
+        response = await assistant.chat(user_input)
+        console.print()
+        await tts.speak(response)
+    try:
+        await detector.start(callback=on_wake)
+    except KeyboardInterrupt:
+        detector.stop()
+        console.print(f"\n[cyan]{settings.assistant_name}:[/cyan] Voice mode stopped.")
+
+
 @click.command()
 @click.option(
     "--provider",
@@ -169,12 +203,18 @@ def _print_status(assistant: Assistant) -> None:
     help="Override the model name from .env.",
 )
 @click.option(
+    "--voice",
+    is_flag=True,
+    default=False,
+    help="Enable voice mode (STT + TTS + wake word).",
+)
+@click.option(
     "--debug",
     is_flag=True,
     default=False,
     help="Enable DEBUG log level.",
 )
-def main(provider: str | None, model: str | None, debug: bool) -> None:
+def main(provider: str | None, model: str | None, debug: bool, voice: bool = False) -> None:
     """Start the JARVIS AI assistant."""
 
     # ── Apply CLI overrides ────────────────────────────────
@@ -216,6 +256,15 @@ def main(provider: str | None, model: str | None, debug: bool) -> None:
     # ── Print banner & run ─────────────────────────────────
     _print_banner()
 
+    if voice:
+        try:
+            asyncio.run(_run_voice_loop(assistant))
+        except Exception as e:
+            logger.critical(f"Voice mode error: {e}")
+            console.print(f"[bold red]Voice error:[/bold red] {e}")
+            sys.exit(1)
+        return
+
     try:
         asyncio.run(_run_loop(assistant))
     except Exception as e:
@@ -228,3 +277,35 @@ def main(provider: str | None, model: str | None, debug: bool) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+async def _run_voice_loop(assistant) -> None:
+    stt      = SpeechToText(model_size="tiny")
+    tts      = TextToSpeech(rate=175)
+    detector = WakeWordDetector()
+
+    console.print(Panel(
+        "[bold cyan]Voice Mode Active[/bold cyan]\n"
+        "Say [bold yellow]'NOVA'[/bold yellow] to start speaking.",
+        border_style="cyan",
+    ))
+
+    async def on_wake(wake_result):
+        console.print(f"\n[cyan]Wake word:[/cyan] '{wake_result.wake_word}' — listening...")
+        await tts.speak("Yes?")
+        transcription = await stt.listen(max_seconds=15)
+        if not transcription.success or not transcription.text.strip():
+            await tts.speak("Sorry, I didn't catch that.")
+            return
+        user_input = transcription.text.strip()
+        console.print(f"\n[bold]{settings.user_name}:[/bold] {user_input}")
+        console.print(f"\n[cyan bold]{settings.assistant_name}:[/cyan bold] ", end="")
+        response = await assistant.chat(user_input)
+        console.print()
+        await tts.speak(response)
+
+    try:
+        await detector.start(callback=on_wake)
+    except KeyboardInterrupt:
+        detector.stop()
+        console.print(f"\n[cyan]{settings.assistant_name}:[/cyan] Voice mode stopped.")
