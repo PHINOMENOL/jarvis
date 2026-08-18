@@ -29,17 +29,19 @@ class DispatchResult:
     Result returned after tool execution.
 
     Attributes:
-        success:      Whether the tool ran without errors.
-        intent:       The intent that was dispatched.
-        tool_output:  Raw output from the tool.
-        error:        Error message if success is False.
-        skipped:      True if no tool was dispatched (chat/unknown).
+        success:       Whether the tool ran without errors.
+        intent:        The intent that was dispatched.
+        tool_output:   Raw output from the tool.
+        error:         Error message if success is False.
+        skipped:       True if no tool was dispatched (chat/unknown).
+        clarification: Question to put to the user instead of answering.
     """
-    success:     bool
-    intent:      Intent
-    tool_output: str  = ""
-    error:       str  = ""
-    skipped:     bool = False
+    success:       bool
+    intent:        Intent
+    tool_output:   str  = ""
+    error:         str  = ""
+    skipped:       bool = False
+    clarification: str  = ""
 
     def to_prompt_fragment(self) -> str | None:
         """
@@ -48,6 +50,8 @@ class DispatchResult:
         Returns None if the tool was skipped or failed silently.
         """
         if self.skipped:
+            return None
+        if self.clarification:
             return None
         if not self.success:
             return f"[Tool Error]\n{self.error}\n[/Tool Error]"
@@ -93,6 +97,14 @@ class ToolDispatcher:
                 skipped=True,
             )
 
+        # An incomplete request is answered with a question, never a guess
+        if intent == Intent.CLARIFY:
+            return DispatchResult(
+                success=True,
+                intent=intent,
+                clarification=params.get("question", "Could you rephrase that?"),
+            )
+
         # Skip if confidence is too low
         if confidence < CONFIDENCE_THRESHOLD:
             logger.info(
@@ -107,6 +119,8 @@ class ToolDispatcher:
 
         # Route to the correct handler
         handlers = {
+            Intent.SYSTEM_STATUS:  self._handle_system_status,
+            Intent.OPEN_PATH:      self._handle_open_path,
             Intent.TERMINAL:       self._handle_terminal,
             Intent.FILESYSTEM:     self._handle_filesystem,
             Intent.LAUNCH_APP:     self._handle_launch_app,
@@ -122,12 +136,7 @@ class ToolDispatcher:
             )
 
         try:
-            output = await handler(params)
-            return DispatchResult(
-                success=True,
-                intent=intent,
-                tool_output=output,
-            )
+            return await handler(params)
         except Exception as e:
             logger.error(f"Tool handler error [{intent.value}]: {e}")
             return DispatchResult(
@@ -140,19 +149,88 @@ class ToolDispatcher:
     # Handlers
     # ──────────────────────────────────────────
 
-    async def _handle_terminal(self, params: dict) -> str:
+    async def _handle_system_status(self, params: dict) -> DispatchResult:
+        """Collect real machine metrics via the system monitor tool."""
+        from tools.system_monitor import SystemMonitor, format_system_status
+
+        operation = params.get("operation", "full").strip() or "full"
+
+        monitor = SystemMonitor()
+        status = await monitor.get_status()
+
+        if not status.success:
+            return DispatchResult(
+                success=False,
+                intent=Intent.SYSTEM_STATUS,
+                error=(
+                    f"System status could not be collected: {status.error}"
+                ),
+            )
+
+        return DispatchResult(
+            success=True,
+            intent=Intent.SYSTEM_STATUS,
+            tool_output=format_system_status(status, operation),
+        )
+
+    async def _handle_open_path(self, params: dict) -> DispatchResult:
+        """Open one of the user's standard directories."""
+        from tools.path_opener import PathOpener
+
+        directory = params.get("directory", "").strip()
+        target    = params.get("target", "").strip()
+
+        if not directory:
+            return DispatchResult(
+                success=True,
+                intent=Intent.OPEN_PATH,
+                clarification="Which folder would you like me to open?",
+            )
+
+        opener = PathOpener()
+        result = await opener.open_directory(directory, target)
+
+        if result.clarification:
+            return DispatchResult(
+                success=True,
+                intent=Intent.OPEN_PATH,
+                clarification=result.clarification,
+            )
+
+        if not result.success:
+            return DispatchResult(
+                success=False,
+                intent=Intent.OPEN_PATH,
+                error=result.to_string(),
+            )
+
+        return DispatchResult(
+            success=True,
+            intent=Intent.OPEN_PATH,
+            tool_output=result.to_string(),
+        )
+
+    async def _handle_terminal(self, params: dict) -> DispatchResult:
         """Execute a shell command via the terminal tool."""
         from tools.terminal import TerminalExecutor
 
         command = params.get("command", "").strip()
         if not command:
-            return "No command was extracted. Please specify the command to run."
+            return DispatchResult(
+                success=True,
+                intent=Intent.TERMINAL,
+                clarification="What command would you like me to run?",
+            )
 
         executor = TerminalExecutor()
         result = await executor.execute(command)
-        return result.to_string()
+        return DispatchResult(
+            success=True,
+            intent=Intent.TERMINAL,
+            tool_output=result.to_string(),
+        )
 
-    async def _handle_filesystem(self, params: dict) -> str:
+    async def _handle_filesystem(self, params: dict) -> DispatchResult:
         """Perform a filesystem operation via the file manager tool."""
         from tools.file_manager import FileManager
 
@@ -161,25 +239,43 @@ class ToolDispatcher:
         content   = params.get("content", "").strip()
 
         if not operation:
-            return "No filesystem operation was detected. Please be more specific."
+            return DispatchResult(
+                success=True,
+                intent=Intent.FILESYSTEM,
+                clarification="Which file operation would you like me to perform?",
+            )
 
         fm = FileManager()
         result = await fm.execute(operation=operation, path=path, content=content)
-        return result.to_string()
+        return DispatchResult(
+            success=result.success,
+            intent=Intent.FILESYSTEM,
+            tool_output=result.to_string() if result.success else "",
+            error=result.to_string() if not result.success else "",
+        )
 
-    async def _handle_launch_app(self, params: dict) -> str:
+    async def _handle_launch_app(self, params: dict) -> DispatchResult:
         """Launch a desktop application via the app launcher tool."""
         from tools.app_launcher import AppLauncher
 
         app = params.get("app", "").strip()
         if not app:
-            return "No application name was detected. Which app would you like to open?"
+            return DispatchResult(
+                success=True,
+                intent=Intent.LAUNCH_APP,
+                clarification="What would you like me to open?",
+            )
 
         launcher = AppLauncher()
         result = await launcher.launch(app)
-        return result.to_string()
+        return DispatchResult(
+            success=result.success,
+            intent=Intent.LAUNCH_APP,
+            tool_output=result.to_string() if result.success else "",
+            error=result.to_string() if not result.success else "",
+        )
 
-    async def _handle_write_document(self, params: dict) -> str:
+    async def _handle_write_document(self, params: dict) -> DispatchResult:
         """Create or edit a document via the document writer tool."""
         from tools.document_writer import DocumentWriter
 
@@ -193,7 +289,12 @@ class ToolDispatcher:
             filename=filename,
             fmt=fmt,
         )
-        return result.to_string()
+        return DispatchResult(
+            success=result.success,
+            intent=Intent.WRITE_DOCUMENT,
+            tool_output=result.to_string() if result.success else "",
+            error=result.to_string() if not result.success else "",
+        )
 
 
 # ──────────────────────────────────────────────
