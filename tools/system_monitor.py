@@ -325,3 +325,46 @@ class SystemMonitor:
                 continue
 
         return sorted(procs, key=lambda p: p["cpu"], reverse=True)[:limit]
+
+
+# ──────────────────────────────────────────────
+# Reporting
+# ──────────────────────────────────────────────
+
+def format_system_status(status: SystemStatus, operation: str = "full") -> str:
+    """
+    Render a collected snapshot for the requested reading.
+
+    Args:
+        status:    A snapshot returned by SystemMonitor.get_status().
+        operation: One of "full", "disk", "memory", "cpu".
+
+    Returns:
+        A report containing only measured values — never an estimate.
+    """
+    header = f"Machine: {status.hostname or 'unknown'} — OS: {status.os_info or 'unknown'}"
+
+    if operation == "disk":
+        free_gb = max(status.disk_total_gb - status.disk_used_gb, 0.0)
+        return (
+            f"{header}\n"
+            f"💾 Disk: {status.disk_used_gb:.1f} GB used / {free_gb:.1f} GB free "
+            f"of {status.disk_total_gb:.1f} GB total ({status.disk_percent:.1f}% used)"
+        )
+
+    if operation == "memory":
+        free_gb = max(status.ram_total_gb - status.ram_used_gb, 0.0)
+        return (
+            f"{header}\n"
+            f"🧠 RAM: {status.ram_used_gb:.1f} GB used / {free_gb:.1f} GB available "
+            f"of {status.ram_total_gb:.1f} GB total ({status.ram_percent:.1f}% used)"
+        )
+
+    if operation == "cpu":
+        return (
+            f"{header}\n"
+            f"⚡ CPU: {status.cpu_percent:.1f}% across {status.cpu_cores} logical cores "
+            f"@ {status.cpu_freq_mhz:.0f} MHz"
+        )
+
+    return status.to_string()

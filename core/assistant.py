@@ -8,8 +8,8 @@ from config import settings, LLMProvider
 from core.logger import get_logger
 from core.memory import ConversationMemory
 from core.tools import ToolRegistry
-from core.intent_classifier import classifier, Intent
-from core.tool_dispatcher import dispatcher
+from core.intent_classifier import classifier
+from core.tool_dispatcher import DispatchResult, dispatcher
 
 logger = get_logger(__name__)
 console = Console()
@@ -31,9 +31,21 @@ class Assistant:
     async def chat(self, user_message: str) -> str:
         logger.debug(f"User message received: {user_message!r}")
 
-        tool_result: str | None = await self._maybe_run_tool(user_message)
+        dispatch_result = await self._maybe_run_tool(user_message)
 
-        augmented_message = self._build_augmented_message(user_message, tool_result)
+        # An incomplete request is answered with a question, without ever
+        # giving the LLM the chance to invent a target.
+        if dispatch_result and dispatch_result.clarification:
+            console.print(dispatch_result.clarification)
+            if settings.memory_enabled:
+                self._memory.add_turn(
+                    user=user_message, assistant=dispatch_result.clarification
+                )
+            return dispatch_result.clarification
+
+        augmented_message = self._build_augmented_message(
+            user_message, dispatch_result
+        )
 
         history = self._memory.get_messages()
 
@@ -72,7 +84,7 @@ class Assistant:
             return ClaudeProvider()
         raise ValueError(f"Unsupported LLM provider: {provider}")
 
-    async def _maybe_run_tool(self, message: str) -> str | None:
+    async def _maybe_run_tool(self, message: str) -> DispatchResult | None:
         classification = classifier.classify(message)
         logger.debug(f"Classification: {classification}")
 
@@ -89,16 +101,32 @@ class Assistant:
         if dispatch_result.skipped:
             return None
 
-        return dispatch_result.to_prompt_fragment()
+        return dispatch_result
 
-    def _build_augmented_message(self, user_message: str, tool_result: str | None) -> str:
-        if not tool_result:
+    def _build_augmented_message(
+        self, user_message: str, dispatch_result: DispatchResult | None
+    ) -> str:
+        if dispatch_result is None:
             return user_message
+
+        fragment = dispatch_result.to_prompt_fragment()
+        if not fragment:
+            return user_message
+
+        if not dispatch_result.success:
+            return (
+                f"{user_message}\n\n"
+                f"{fragment}\n\n"
+                f"The tool failed. Tell the user plainly that the operation did "
+                f"not succeed and why. Do not claim it worked, and do not invent "
+                f"any values, filenames, or system information."
+            )
+
         return (
             f"{user_message}\n\n"
-            f"[Tool Result]\n{tool_result}\n"
-            f"[/Tool Result]\n\n"
-            f"Please use the tool result above to answer the user's request."
+            f"{fragment}\n\n"
+            f"Answer the user using only the measured values in the tool result "
+            f"above. Do not add, estimate, or invent any other values."
         )
 
     async def _stream_response(self, message: str, history: list[dict]) -> str:

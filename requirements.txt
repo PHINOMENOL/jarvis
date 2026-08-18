@@ -24,6 +24,9 @@ ollama==0.2.1                 # Ollama (local models)
 # --- Logging ---
 loguru==0.7.2                 # Structured, leveled logging with colors
 
+# --- System Monitoring ---
+psutil==5.9.8                 # Real CPU / RAM / disk / uptime data
+
 # --- Utilities ---
 httpx==0.27.0                 # Async HTTP client (used by LLM SDKs)
 tenacity==8.3.0               # Retry logic with exponential backoff

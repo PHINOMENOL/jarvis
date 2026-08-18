@@ -80,6 +80,16 @@ async def _document_writer(input: str) -> str:
     return await _placeholder("document_writer", input)
 
 
+async def _system_monitor(input: str) -> str:
+    """Return real machine metrics. `input` selects full/cpu/memory/disk."""
+    from tools.system_monitor import SystemMonitor, format_system_status
+
+    status = await SystemMonitor().get_status()
+    if not status.success:
+        return f"System status could not be collected: {status.error}"
+    return format_system_status(status, input.strip() or "full")
+
+
 # ──────────────────────────────────────────────
 # Registry
 # ──────────────────────────────────────────────
@@ -203,6 +213,14 @@ class ToolRegistry:
                 ),
                 execute=_app_launcher,
                 enabled=False,  # Enable in Phase 2
+            ),
+            Tool(
+                name="system_monitor",
+                description=(
+                    "Report real CPU, RAM, disk, OS, hostname and uptime "
+                    "information measured on this machine."
+                ),
+                execute=_system_monitor,
             ),
             Tool(
                 name="document_writer",
