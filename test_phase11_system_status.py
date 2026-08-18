@@ -127,6 +127,25 @@ def test_download_is_never_a_terminal_command():
     assert classify("open download").intent is not Intent.TERMINAL
 
 
+@pytest.mark.parametrize("message", [
+    "can you open my downloads",
+    "could you open downloads",
+    "when you get a chance open downloads",
+    "hey jarvis please open the downloads folder",
+])
+def test_polite_phrasings_open_the_folder_without_a_file_target(message):
+    result = classify(message)
+    assert result.intent is Intent.OPEN_PATH
+    assert result.params["directory"] == "downloads"
+    assert result.params["target"] == ""
+
+
+def test_folder_named_after_the_target_still_resolves():
+    result = classify("open my report in downloads")
+    assert result.params["directory"] == "downloads"
+    assert result.params["target"] == "report"
+
+
 def test_open_download_document_extracts_target():
     result = classify("open download document")
     assert result.intent is Intent.OPEN_PATH

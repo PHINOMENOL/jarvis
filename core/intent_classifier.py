@@ -186,6 +186,13 @@ _USER_DIR_ALIASES: dict[str, str] = {
     "home directory": "home",
 }
 
+# "... in my downloads" / "... from the desktop"
+_SCOPED_DIRECTORY = re.compile(
+    r"\b(?:in|from|inside)\s+(?:my\s+|the\s+)?("
+    + "|".join(sorted(_USER_DIR_ALIASES, key=len, reverse=True)).replace(" ", r"\s+")
+    + r")\b"
+)
+
 _OPEN_VERB = re.compile(r"\b(open|show|browse|go to|display|list)\b", re.IGNORECASE)
 _HAS_EXTENSION = re.compile(r"[\w~.-]+\.[A-Za-z0-9]{1,5}\b")
 
@@ -238,25 +245,37 @@ def _match_user_directory(message: str) -> tuple[str, str] | None:
         return None
 
     lowered = message.lower()
-    directory = ""
+
+    # "<something> in my downloads" names the folder last, the target first.
+    scoped = _SCOPED_DIRECTORY.search(lowered)
+    if scoped:
+        alias = re.sub(r"\s+", " ", scoped.group(1))
+        return _USER_DIR_ALIASES[alias], _target_words(lowered[:scoped.start()])
+
     for alias in ("home folder", "home directory"):
-        if alias in lowered:
-            directory = _USER_DIR_ALIASES[alias]
-            break
+        index = lowered.find(alias)
+        if index != -1:
+            return "home", _target_words(lowered[index + len(alias):])
 
-    tokens = re.findall(r"[a-z]+", lowered)
-    remaining: list[str] = []
-    for token in tokens:
-        if not directory and token in _USER_DIR_ALIASES:
-            directory = _USER_DIR_ALIASES[token]
-            continue
-        if token in _TARGET_STOPWORDS:
-            continue
-        remaining.append(token)
+    for match in re.finditer(r"[a-z]+", lowered):
+        directory = _USER_DIR_ALIASES.get(match.group())
+        if directory:
+            return directory, _target_words(lowered[match.end():])
 
-    if not directory:
-        return None
-    return directory, " ".join(remaining).strip()
+    return None
+
+
+def _target_words(text: str) -> str:
+    """
+    Words naming a file inside the folder the user asked for.
+
+    Only the words positioned next to the folder count, and filler such as
+    "can you" is dropped, so "can you open my downloads" names no file.
+    """
+    return " ".join(
+        token for token in re.findall(r"[a-z]+", text)
+        if token not in _TARGET_STOPWORDS
+    ).strip()
 
 
 def _match_bare_action(message: str) -> str | None:
